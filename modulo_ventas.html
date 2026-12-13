@@ -199,6 +199,19 @@
   .marcador .n{font-variant-numeric:tabular-nums;font-size:16px;font-weight:800}
   .marcador.ok{background:var(--verdeF);border:1px solid var(--verde);color:#96d9b5}
   .marcador.mal{background:var(--rojoF);border:1px solid var(--rojo);color:#f2a6a4}
+  /* Recargo 10% en transferencia: los botones son fijos, siempre visibles. */
+  .mpc{color:#5aa9ff;font-weight:700}
+  .trc{color:#f2c14e;font-weight:700}
+  .recargo{border:1px solid #3a4150;border-radius:10px;padding:8px 10px;margin-bottom:10px}
+  .recargo .rt{font-size:12px;font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .recargo .rb{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .recargo button{padding:7px 8px;font-size:12px;border-radius:8px;border:1px solid #556;background:transparent;color:inherit;cursor:pointer;min-height:34px}
+  .recargo button.sel{border-color:#f2c14e;background:rgba(242,193,78,.14);font-weight:700}
+  .recargo .det{font-size:12px;margin-top:6px;opacity:.92}
+  .valida{color:#ff7b7b;font-weight:700}
+  .parp{animation:parpadeoRec 1.2s ease-in-out infinite}
+  @keyframes parpadeoRec{50%{opacity:.25}}
+  @media (prefers-reduced-motion: reduce){ .parp{animation:none;outline:2px solid #f2c14e} }
 
   /* --- Checklist cierre --- */
   .check{display:flex;align-items:center;gap:11px;padding:11px 0;border-bottom:1px solid var(--borde);cursor:pointer}
@@ -735,6 +748,7 @@ label.obligatorio::after{content:" *";color:#ff7a6e;font-weight:800}
         <div class="nota" id="notaImporte"></div>
       </div>
       <div class="total"><span class="et">Total a cobrar</span><span class="nu" id="totalVenta">$0</span></div>
+      <div class="nota" id="recTotalNota"></div>
       <button class="btn gris chico" id="btnOtroMas" style="margin-top:12px">Agregar otra cosa</button>
     </div>
 
@@ -744,8 +758,16 @@ label.obligatorio::after{content:" *";color:#ff7a6e;font-weight:800}
       <div class="aviso info">Repartí el total entre las formas de pago. Tiene que dar justo.</div>
       <div class="vias">
         <div class="via"><label for="cEfe">Efectivo</label><div class="conpeso"><span>$</span><input id="cEfe" value="0"></div></div>
-        <div class="via"><label for="cMp">Mercado Pago</label><div class="conpeso"><span>$</span><input id="cMp" value="0"></div></div>
+        <div class="via"><label for="cMp"><span class="mpc">Mercado Pago</span> / <span class="trc">Transferencia</span></label><div class="conpeso"><span>$</span><input id="cMp" value="0"></div></div>
         <div class="via"><label for="cDeb">Queda debiendo</label><div class="conpeso"><span>$</span><input id="cDeb" value="0"></div></div>
+      </div>
+      <div class="recargo" id="cajaRecargo">
+        <div class="rt"><span>10% recargo en transferencia</span><span class="valida" id="recLeyenda">(Validar el 10% de Recargo)</span></div>
+        <div class="rb">
+          <button type="button" id="btnRecNo">No aplicar 10% en transferencia</button>
+          <button type="button" id="btnRecSi">Aplicar 10% en transferencia</button>
+        </div>
+        <div class="det" id="recDet"></div>
       </div>
       <div class="marcador" id="marcador"><span id="marTexto">Falta repartir</span><span class="n" id="marNum">$0</span></div>
 
@@ -1100,12 +1122,15 @@ var CATALOGO = [
  * cobra a mano: el precio lo pone quien atiende, según lo que acordó.
  */
 var LISTA = {
-  carne: {10:8000,  50:32000, 100:50000},
-  pan:   {10:14000, 50:58000, 100:92000}
+  carne: {10:9000,  50:35000, 100:55000},
+  pan:   {10:15000, 50:35000, 100:98000}
 };
+/** Combo con cheddar: precio por combo (cada combo = 10 carnes + 10 panes + 1 pack). */
+var PRECIO_COMBO = 18000;
 
 /** ¿Esta cantidad tiene precio de lista? Devuelve el importe o null. */
 function precioDeLista(id, cant){
+  if (id === 'combo') return cant > 0 ? cant * PRECIO_COMBO : null;
   var l = LISTA[id];
   if (!l) return null;
   return (l[cant] !== undefined) ? l[cant] : null;
@@ -2279,6 +2304,7 @@ function pedidoModuloComoForm(p){
     'Estado': p.Estado,
     'ID Evento': p.EventoCalendar || '',
     __modulo: true,
+    __clienteCodigo: p.ClienteCodigo || '',
     __packs: p.PackCheddar,
     __conPan: (p.PanCombo || ent(p.PanesJulio) || ent(p.PanesJose)) ? 1 : 0,
     __panJ: panJ,
@@ -2658,7 +2684,8 @@ function ligarReintentarPedidos(el){
 /* ---------------------- venta ---------------------- */
 
 function nuevaVenta(){
-  venta = {tipo:null, items:[], pedido:null};
+  venta = {tipo:null, items:[], pedido:null, rec:'no', recTocado:false, senaMP:0};
+  $('cMp').readOnly = false;
   sel = null;
   // Cada venta arranca sin tipo elegido: el layout vuelve al neutro hasta que
   // se elija negocio o pedido.
@@ -2722,7 +2749,7 @@ function recalcular(){
     $('vPrecio').value = miles(deLista);
     precioAuto = deLista;
     $('notaPrecio').innerHTML = '<b style="color:var(--verde)">Precio de lista</b> para ' + c + ' ' +
-      (sel.id === 'pan' ? 'con pan' : 'carnes') + ': ' + pesosCartel(deLista) + '. Podés cambiarlo.';
+      (sel.id === 'pan' ? 'con pan' : sel.id === 'combo' ? (c === 1 ? 'combo' : 'combos') : 'carnes') + ': ' + pesosCartel(deLista) + '. Podés cambiarlo.';
   } else if (c > 0){
     // Cualquier otra cantidad va a mano: no inventamos un precio.
     // Si lo que hay escrito lo puso el sistema, se borra: dejarlo sería
@@ -2740,6 +2767,7 @@ function recalcular(){
 
 /** Recordatorio de las cantidades que sí tienen precio fijo. */
 function textoLista(id){
+  if (id === 'combo') return 'Precio del cartel: 1 combo = ' + pesosCartel(PRECIO_COMBO) + '.';
   var l = LISTA[id];
   if (!l) return 'El precio de este producto se carga a mano.';
   var partes = [];
@@ -2901,6 +2929,56 @@ function pintarComanda(){
   chequearCobro();
 }
 
+/* ---------------------- recargo 10% en transferencia ---------------------- */
+
+var RECARGO_PCT = 10;
+/** 10% de un importe, a número entero (mitad hacia arriba) y sin coma flotante: 1.234 -> 123; 1.235 -> 124. */
+function recargoDe(base){
+  base = Math.max(0, Math.round(base));
+  return Math.floor((base * RECARGO_PCT + 50) / 100);
+}
+/**
+ * Con "Aplicar" marcado, Mercado Pago / Transferencia se calcula solo:
+ * lo que no cubren el efectivo, lo que queda debiendo y la seña ya recibida,
+ * más el 10% de ese resto. La seña queda tal cual la cargó quien la registró.
+ */
+function recargoVenta(){
+  if (!venta || venta.rec !== 'si') return {on:false, resto:0, rec:0, sena:0};
+  var efe = ent($('cEfe').value), deb = ent($('cDeb').value), sena = venta.senaMP || 0;
+  var resto = Math.max(0, totalTodo() - efe - deb - sena);
+  return {on:true, resto:resto, rec:recargoDe(resto), sena:sena};
+}
+function totalCobrar(){ return totalTodo() + recargoVenta().rec; }
+
+function sincronizarRecargo(){
+  if (!venta) return;
+  var r = recargoVenta(), si = venta.rec === 'si';
+  $('cMp').readOnly = si;
+  if (si) ponerNumero('cMp', r.sena + r.resto + r.rec);
+  $('btnRecSi').classList.toggle('sel', si);
+  $('btnRecNo').classList.toggle('sel', !si);
+  // Parpadean la leyenda y el botón marcado hasta el primer toque; nada se oculta.
+  var parp = !venta.recTocado;
+  $('recLeyenda').classList.toggle('parp', parp);
+  $('btnRecSi').classList.toggle('parp', parp && si);
+  $('btnRecNo').classList.toggle('parp', parp && !si);
+  $('recDet').innerHTML = !si ? 'Sin recargo en transferencias.'
+    : (r.rec > 0 ? 'Resto ' + pesos(r.resto) + ' + 10% = ' + pesos(r.rec) + ' <span class="valida">(Validar el 10% de Recargo)</span>'
+                 : 'No hay resto por Mercado Pago / Transferencia: sin recargo.');
+  $('recTotalNota').textContent = r.rec > 0 ? 'Incluye ' + pesos(r.rec) + ' de recargo del 10% en transferencia' : '';
+  $('totalVenta').textContent = pesos(totalTodo() + r.rec);
+}
+function elegirRecargo(v){
+  if (!venta) return;
+  if (v === 'no' && venta.rec === 'si'){
+    // Vuelve a la cuenta de siempre: Mercado Pago = lo que falta sin recargo.
+    var efe = ent($('cEfe').value), deb = ent($('cDeb').value), sena = venta.senaMP || 0;
+    ponerNumero('cMp', sena + Math.max(0, totalTodo() - efe - deb - sena));
+  }
+  venta.rec = v; venta.recTocado = true;
+  chequearCobro();
+}
+
 function totalTodo(){
   if (!venta) return 0;
   var t = totalVenta();
@@ -2921,7 +2999,7 @@ function repartirAuto(){
   // pago. Acá adentro ya no hay esa vía: la seña cae en Mercado Pago, que es
   // la única digital que queda.
   if (como.indexOf('efectivo') >= 0) ponerNumero('cEfe', c.dejo);
-  else ponerNumero('cMp', c.dejo);
+  else { ponerNumero('cMp', c.dejo); venta.senaMP = c.dejo; }
 }
 
 function sumaVias(){
@@ -2929,7 +3007,8 @@ function sumaVias(){
 }
 
 function chequearCobro(){
-  var total = totalTodo(), suma = sumaVias(), dif = total - suma;
+  sincronizarRecargo();
+  var total = totalCobrar(), suma = sumaVias(), dif = total - suma;
   var m = $('marcador');
   if (total <= 0){
     m.className = 'marcador mal';
@@ -2972,7 +3051,9 @@ function pintarSello(){
 }
 
 function finalizarVenta(){
-  var total = totalTodo();
+  sincronizarRecargo();
+  var total = totalCobrar();
+  var recV = recargoVenta().rec;
   // HU5: ya no existe la vía "Transferencia". `tra` queda en 0 y sigue vivo
   // solo porque la hoja Ventas del Cuaderno escribe POR POSICIÓN: si se saca
   // la columna, se desalinean MercadoPago y QuienCerro en silencio.
@@ -3055,6 +3136,12 @@ function finalizarVenta(){
   stockRegistrarDif(_stock0, venta.pedido ? 'ENTREGA_PEDIDO' : 'VENTA', venta.pedido ? clavePedido(venta.pedido) : '', det.join(' \u00b7 '));
 
   // plata
+  if (recV > 0){
+    // El recargo es parte de la venta: ya va dentro de total y de mp. Se deja anotado aparte en la Observacion.
+    T.obsCobros = T.obsCobros || [];
+    T.recargoMP = (T.recargoMP || 0) + recV;   // E16: va a la columna RecargoMP del cierre (turnos viejos: undefined -> 0)
+    T.obsCobros.push('[Recargo 10% en transferencia] ' + pesos(recV) + ' ' + (venta.pedido ? 'Entrega de pedido' : 'Venta local') + ' ' + hora());
+  }
   T.ventas += total;
   T.caja   += efe;              // SOLO el efectivo entra a la caja
   T.cobros.efe += efe; T.cobros.tra += tra; T.cobros.mp += mp; T.cobros.deb += deb;
@@ -3120,6 +3207,7 @@ function finalizarVenta(){
 
 function elegirPedido(i){
   venta.pedido = PEDIDOS_HOY[i];
+  // El 10% NO se asume al entregar: el total arranca en el importe del pedido y el recargo recién se define en "¿Cómo lo paga?".
   ver('cajaElegirPedido', false);
   ver('cajaProductos', false);
 
@@ -3941,6 +4029,7 @@ function confirmarCierre(){
     QuienCerro: T.quien,
     // HU8/HU10 (MENSAJERO V15): van AL FINAL de la hoja, después de QuienCerro.
     Debe: T.cobros.deb,
+    RecargoMP: T.recargoMP || 0,   // E16: cuánto del Mercado Pago del turno es recargo del 10% (informativo; ya está dentro de Total y MercadoPago)
     ventas_cantidad: contarMovs('Venta en el Negocio'),
     entregas_pedidos_cantidad: contarMovs('Entregó pedido'),
     // Columnas nuevas AL FINAL de la hoja Ventas (MENSAJERO V19):
@@ -4212,6 +4301,8 @@ function iniciar(){
   });
   $('btnCancelarVenta').addEventListener('click', function(){ venta = null; mostrar('pTurno'); });
   $('btnFinalizar').addEventListener('click', finalizarVenta);
+  $('btnRecSi').addEventListener('click', function(){ elegirRecargo('si'); });
+  $('btnRecNo').addEventListener('click', function(){ elegirRecargo('no'); });
 
   // Importes y cantidades comparten la misma máscara: "3000 carnes" se lee
   // igual de mal que "$3000". Todos pasan a texto con inputmode numérico, así
