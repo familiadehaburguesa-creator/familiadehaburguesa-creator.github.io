@@ -483,6 +483,7 @@ input[type=date],select{min-height:44px}
 .deuTabs{display:flex;gap:8px;margin-bottom:10px}
 .deuTabs .btn{flex:1;width:auto}
 .deuTabs .btn.on{background:var(--marca);color:#fff;border-color:var(--marca)}
+.deuFijo{position:sticky;top:0;z-index:5;background:var(--panel,#1c160e);padding-bottom:2px}
 .deuBusca{width:100%;margin-bottom:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--borde);background:var(--panel2);color:var(--texto);font-size:15px}
 .deu{border:1px solid var(--borde);border-radius:12px;margin-bottom:8px;background:var(--panel2);overflow:hidden}
 .deuCab{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 12px;cursor:pointer}
@@ -948,11 +949,13 @@ label.obligatorio::after{content:" *";color:#ff7a6e;font-weight:800}
         <div class="fcTotal">Total pendiente<b id="fcTotalPend">$0</b></div>
         <button type="button" class="btn gris chico" id="btnVolverVentas" style="width:auto;padding:0 16px">← Volver a Ventas</button>
       </div>
-      <div class="deuTabs">
-        <button type="button" class="btn gris chico on" id="tabPorCobrar">Por cobrar</button>
-        <button type="button" class="btn gris chico" id="tabSaldados">Historial / Saldados</button>
+      <div class="deuFijo">
+        <div class="deuTabs">
+          <button type="button" class="btn gris chico on" id="tabPorCobrar">Por cobrar</button>
+          <button type="button" class="btn gris chico" id="tabSaldados">Historial / Saldados</button>
+        </div>
+        <input type="search" id="buscaDeudas" class="deuBusca" placeholder="Buscar cliente…" autocomplete="off">
       </div>
-      <input type="search" id="buscaDeudas" class="deuBusca" placeholder="Buscar cliente…" autocomplete="off">
       <div id="deudas" class="vacio">Nadie quedó debiendo.</div>
     </div>
   </section>
@@ -978,6 +981,14 @@ label.obligatorio::after{content:" *";color:#ff7a6e;font-weight:800}
                 <option value="tra">Transferencia</option>
               </select>
             </div>
+          </div>
+          <div class="recargo" id="dcCajaRecargo">
+            <div class="rt"><span>10% recargo en transferencia</span><span class="valida" id="dcRecLeyenda">(Validar el 10% de Recargo)</span></div>
+            <div class="rb">
+              <button type="button" id="btnDcRecNo">No aplicar 10% en transferencia</button>
+              <button type="button" id="btnDcRecSi">Aplicar 10% en transferencia</button>
+            </div>
+            <div class="det" id="dcRecDet"></div>
           </div>
           <div class="botonera" style="margin-bottom:12px">
             <button class="btn gris chico" id="btnPagaTodo">Paga todo</button>
@@ -1875,6 +1886,7 @@ function pintarMovs(){
 // muestra inline en la propia tarjeta, sin popups del navegador).
 var CARGA_EN_ACCION = null; // {idDeuda, idxCarga, modo:'borrar'|'editar'}
 
+var DEU_HIST_MAX = 20;    // cuántos saldados se muestran sin buscar
 var DEU_TAB = 'por';      // 'por' = Por cobrar · 'sal' = Historial / Saldados
 var DEU_ABIERTAS = {};    // id de tarjeta -> true (acordeón desplegado)
 
@@ -1910,11 +1922,14 @@ function pintarDeudas(){
   $('resumenFaltaCobrar').textContent = abiertas.length
     ? pesos(totalPorCobrar()) + ' · ' + abiertas.length + (abiertas.length === 1 ? ' cliente' : ' clientes')
     : 'Nadie quedó debiendo.';
-  $('tabSaldados').textContent = 'Historial / Saldados (' + saldados.length + ')';
+  $('tabSaldados').textContent = 'Historial / Saldados (' + (saldados.length > DEU_HIST_MAX ? 'últimos ' : '') + Math.min(saldados.length, DEU_HIST_MAX) + ')';
 
   var q = limpiaClave($('buscaDeudas').value || '');
   var lista = porTab ? abiertas : saldados;
   if (q) lista = lista.filter(function(d){ return limpiaClave(d.quien).indexOf(q) >= 0; });
+  // Historial: se ven los últimos 20; buscando por nombre se busca en todos los guardados.
+  var hayMas = !porTab && !q && lista.length > DEU_HIST_MAX;
+  if (hayMas) lista = lista.slice(0, DEU_HIST_MAX);
   if (!lista.length){
     $('deudas').className = 'vacio';
     $('deudas').textContent = q ? 'Ningún cliente coincide con esa búsqueda.'
@@ -1970,6 +1985,7 @@ function pintarDeudas(){
     }
     h += '</div>';
   });
+  if (hayMas) h += '<div class="nota" style="margin-top:10px;text-align:center">Se muestran los últimos ' + DEU_HIST_MAX + ' saldados. Para ver los anteriores, buscá el nombre arriba.</div>';
   $('deudas').innerHTML = h;
   Array.prototype.forEach.call($('deudas').querySelectorAll('[data-tog]'), function(el){
     el.addEventListener('click', function(){
@@ -3643,6 +3659,31 @@ function guardarRetiro(modo){   // modo: undefined | 'mismo' | 'otro'
 
 var deudaEnCurso = null;
 
+/* Recargo 10% al cobrar una deuda por Mercado Pago / transferencia. Lo decide quien cobra (botones fijos).
+   El monto de "¿Cuánto te paga ahora?" es lo que BAJA la deuda; el 10% se suma aparte y nunca toca el saldo. */
+var deudaRec = 'no', deudaRecTocado = false;
+function recargoDeuda(){
+  if (deudaRec !== 'si' || $('dcVia').value === 'efe') return 0;
+  return recargoDe(ent($('dcMonto').value));
+}
+function sincronizarRecargoDeuda(){
+  var si = deudaRec === 'si', dig = $('dcVia').value !== 'efe', m = ent($('dcMonto').value), rec = recargoDeuda();
+  $('btnDcRecSi').classList.toggle('sel', si);
+  $('btnDcRecNo').classList.toggle('sel', !si);
+  var parp = !deudaRecTocado;
+  $('dcRecLeyenda').classList.toggle('parp', parp);
+  $('btnDcRecSi').classList.toggle('parp', parp && si);
+  $('btnDcRecNo').classList.toggle('parp', parp && !si);
+  $('dcRecDet').innerHTML = !si ? 'Sin recargo en transferencias.'
+    : (!dig ? 'Paga en efectivo: no lleva recargo.'
+    : (rec > 0 ? 'Baja la deuda ' + pesos(m) + ' + 10% = ' + pesos(rec) + ' · Tiene que transferir <b>' + pesos(m + rec) + '</b> <span class="valida">(Validar el 10% de Recargo)</span>'
+               : 'Poné cuánto paga para calcular el 10%.'));
+}
+function elegirRecargoDeuda(v){
+  deudaRec = v; deudaRecTocado = true;
+  notaMontoDeuda();
+}
+
 function abrirCobroDeuda(id){
   if (!T || !T.abierto){
     alert('Para cobrar una deuda tiene que haber un turno abierto: la plata entra a esa caja.');
@@ -3665,6 +3706,7 @@ function abrirCobroDeuda(id){
   $('dcVia').classList.add('atencion');   // late hasta que el usuario lo toque
   $('dcQuien').value = T.quien;
   $('avisoCobroDeuda').innerHTML = '';
+  deudaRec = 'no'; deudaRecTocado = false;
   notaMontoDeuda();
   pintarHistorialDeuda(d);
   mostrar('pCobrarDeuda');
@@ -3672,6 +3714,7 @@ function abrirCobroDeuda(id){
 
 function notaMontoDeuda(){
   if (!deudaEnCurso) return;
+  sincronizarRecargoDeuda();
   var m = ent($('dcMonto').value), saldo = num(deudaEnCurso.saldo);
   var el = $('dcNotaMonto');
   var esMP = $('dcVia').value === 'mp';
@@ -3730,6 +3773,7 @@ function guardarCobroDeuda(){
     return;
   }
   var parcial = m < saldo;
+  var rec = recargoDeuda();   // 10% aparte: no baja la deuda
 
   // 1) Se descuenta del libro de deudas y queda el registro de quien cobro.
   var lista = leerDeudas();
@@ -3750,6 +3794,15 @@ function guardarCobroDeuda(){
   T.cobrosDeuda = T.cobrosDeuda || {efe:0, tra:0, mp:0};
   T.cobrosDeuda[via] += m;
   if (via === 'efe') T.caja += m;
+  if (rec > 0){
+    // Plata que entró por Mercado Pago y no es venta ni deuda: va como "Entró plata" (Finanzas la atribuye al titular).
+    if (!T.otrosIng) T.otrosIng = {efe:0, mp:0};
+    T.otrosIng.mp += rec;
+    var ltD = function(t){ return limpiaTexto(t).replace(/\|/g, '/'); };
+    T.obsCobros = T.obsCobros || [];
+    T.obsCobros.push('[Entró plata] Mercado Pago ' + pesos(rec) + ' | Recargo 10% por cobro de deuda de ' + ltD(deudaEnCurso.quien) +
+                     ' | Titular: ' + ltD(persona) + ' | Registró: ' + ltD(quien) + ' | ' + hora());
+  }
 
   var nombres = {efe:'efectivo', tra:'transferencia', mp:'Mercado Pago'};
   var queda = saldo - m;
@@ -3764,12 +3817,13 @@ function guardarCobroDeuda(){
     Monto: m, Via: nombres[via] || via, Quien: quien,
     Nota: 'Pago ' + etiqueta + ' de ' + pesos(m) + ' por ' + persona + ' sobre ' + refDeuda +
           '. Saldo Restante: ' + pesos(queda) + ' \u00b7 ' + hora() + ' \u00b7 lo cobró ' + quien + ' \u00b7 turno de ' + T.quien +
-          (via === 'mp' ? ' \u00b7 Titular MP: ' + persona : '')
+          (via === 'mp' ? ' \u00b7 Titular MP: ' + persona : '') +
+          (rec > 0 ? ' \u00b7 Recargo 10% aparte: ' + pesos(rec) + ' (transfirió ' + pesos(m + rec) + ')' : '')
   });
   anotar('Cobró una deuda · ' + nombreDeudor,
          (parcial ? 'Pago parcial ' : 'Pago total ') + pesos(m) + ' · ' +
          (via === 'mp' ? 'Mercado Pago (Titular MP: ' + persona + ')' : nombres[via] + ' · pagó ' + persona) +
-         ' · Cobró: ' + quien +
+         ' · Cobró: ' + quien + (rec > 0 ? ' · recargo 10% ' + pesos(rec) + ' (transfirió ' + pesos(m + rec) + ')' : '') +
          (queda > 0 ? ' · pago parcial, le queda debiendo ' + pesos(queda) : ' · quedó saldado'),
          pesos(m));
   // Resumen para Tesorería (viaja en Observacion / PagadoresMP al cerrar el turno).
@@ -4367,6 +4421,8 @@ function iniciar(){
     if (deudaEnCurso){ ponerNumero('dcMonto', deudaEnCurso.saldo); notaMontoDeuda(); }
   });
   $('btnGuardarCobroDeuda').addEventListener('click', guardarCobroDeuda);
+  $('btnDcRecSi').addEventListener('click', function(){ elegirRecargoDeuda('si'); });
+  $('btnDcRecNo').addEventListener('click', function(){ elegirRecargoDeuda('no'); });
   $('btnCancelarCobroDeuda').addEventListener('click', function(){ deudaEnCurso = null; pintarDeudas(); mostrar('pFaltaCobrar'); });
   $('btnIrFaltaCobrar').addEventListener('click', function(){ pintarDeudas(); mostrar('pFaltaCobrar'); });
   $('btnVolverVentas').addEventListener('click', function(){ mostrar('pTurno'); });
